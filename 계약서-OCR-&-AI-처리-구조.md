@@ -4,14 +4,15 @@ Landy는 임대차계약서 이미지에서 세입자, 월세, 보증금과 계�
 검토용 초안을 만든다. AI 결과를 바로 등록하지 않고, 사용자가 확인·수정한 값만
 Tenant로 등록한다.
 
-```text
-계약서 이미지
-  → 이미지 보정 및 계약별 PDF 조립
-  → LlamaParse 문서 분석
-  → 페이지 순서가 유지된 Markdown
-  → OpenAI Structured Output
-  → 규칙 검증
-  → 사용자 검토 및 Tenant 등록
+```mermaid
+flowchart LR
+    A["계약서 이미지<br/>1~6장"] --> B["이미지 보정<br/>PDF 조립"]
+    B --> C["LlamaParse"]
+    C --> D["페이지별 Markdown"]
+    D --> E["OpenAI<br/>Structured Output"]
+    E --> F["규칙 검증"]
+    F --> G["사용자 검토·수정"]
+    G --> H["Tenant 등록"]
 ```
 
 현재 제품 범위:
@@ -37,6 +38,49 @@ Tenant로 등록한다.
 - 계약서의 법적 의미를 판단하지 않는다.
 - 사용자 확인 없이 Tenant를 자동 등록하지 않는다.
 - AI가 읽지 못한 필수값을 임의로 생성하지 않는다.
+
+## 현재 전체 아키텍처
+
+Landy 앱은 Spring backend에서 upload descriptor를 발급받은 뒤 계약서 이미지를
+S3에 직접 업로드한다. 이미지 파일이 backend를 통과하지 않기 때문에 서버가
+대용량 파일을 직접 전달하지 않는다.
+
+Spring backend는 사용자 인증과 소유권 확인, 처리 상태 관리, Worker 호출과
+Tenant 등록을 담당한다. 실제 OCR과 LLM 처리는 각각 별도의 Lambda Worker에서
+수행한다.
+
+```mermaid
+flowchart TB
+    App["Landy 앱"]
+    Backend["Spring backend"]
+    Redis[("Redis<br/>처리 상태")]
+    S3[("S3<br/>원본·AI 결과")]
+    PG[("PostgreSQL<br/>Tenant·완료 문서")]
+    OCR["OCR Lambda"]
+    LLM["LLM Lambda"]
+    Llama["LlamaParse"]
+    OpenAI["OpenAI"]
+
+    App -->|"Job 생성·상태 조회<br/>검토·Tenant 등록"| Backend
+    App -->|"계약서 이미지 직접 upload"| S3
+
+    Backend <--> Redis
+    Backend <--> PG
+    Backend --> OCR
+    Backend --> LLM
+
+    OCR <--> S3
+    OCR --> Llama
+
+    LLM <--> S3
+    LLM --> OpenAI
+```
+
+데이터의 역할은 다음과 같이 나뉜다.
+
+- Redis: 처리 중인 Job과 계약별 진행 상태
+- S3: 원본 이미지, OCR 결과와 검토용 초안
+- PostgreSQL: Tenant·Payment와 완료된 문서의 metadata
 
 ## 현재 AI 처리 구조
 
@@ -96,6 +140,20 @@ OCR 결과 자체에 값이 없거나 여러 후보가 있는 경우에는 LLM�
 
 즉, 현재 warning은 OCR 결과의 의미가 모호한지는 어느 정도 판단하지만, OCR이
 원본 이미지를 정확하게 읽었는지는 판단하지 못한다.
+
+다음은 이 문제를 설명하기 위한 가상 예시다.
+
+```mermaid
+flowchart LR
+    A["원본 이미지<br/>보증금 100,000,000원"]
+    B["OCR Markdown<br/>보증금 10,000,000원"]
+    C["LLM 추출 결과<br/>deposit = 10,000,000"]
+    D["문장 자체는 자연스러움<br/>warning 없음"]
+
+    A -->|"OCR 오인식"| B
+    B -->|"사실로 간주"| C
+    C --> D
+```
 
 ## 멘토님께 받고 싶은 피드백
 
